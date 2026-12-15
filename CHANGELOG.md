@@ -1,6 +1,6 @@
 ## 0.5.0
 
-- Choose Child of in controller settings to mirror House commands to Back Patio from one light. Update existing automations to target only the primary.
+- Choose **Child of** in controller settings to control multiple controllers from one light. Update existing automations to target only the primary.
 - Discover saved patterns and play them by name or slot. Each selection reads the primary again so phone-app edits apply on the next HA command.
 - Preview and apply library copies with destination backups and readback verification. Write individual HA designs to controller memory.
 - Show child modes and saved design details on Trimlight Status. Restored history is labeled unverified. Restart Home Assistant and refresh the browser after upgrading.

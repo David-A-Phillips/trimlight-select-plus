@@ -2,13 +2,21 @@
 
 # Trimlight Select Plus for Home Assistant
 
-Control legacy Trimlight Select Plus lights on your local network. Set a repeating bulb pattern, choose an animation, adjust speed and brightness, and recall the result from a Home Assistant scene. Each controller has its own light and connection sensor. Patterns saved in Home Assistant are shared across all controllers.
+Control legacy Trimlight Select Plus lights on your local network. Set a repeating bulb pattern, choose an animation, adjust speed and brightness, and recall the result from a Home Assistant scene. Control each light separately or link multiple controllers to one light. Each controller has its own connection sensor. Patterns saved in Home Assistant are shared across all controllers.
+
+![Home Assistant dashboard showing the Trimlight Status card, a red, green and white pattern, linked controller status and effect selection](docs/trimlight-dashboard.png)
+
+*Example dashboard with two controllers linked to one light. Choose your own controller names during setup.*
 
 This unofficial integration targets the [original Trimlight Android app](https://play.google.com/store/apps/details?id=com.spled.trimlight) and TCP port 8189. Trimlight Edge uses a different protocol. Manual and Timer mode, static RGB patterns and a forward chase have been tested on Select Plus hardware using the standalone tools. Other animations and firmware variants need field testing. The release targets Home Assistant Core 2026.12.
 
 ## Install
 
 ### Home Assistant Marketplace
+
+[![Open Trimlight Select Plus in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=David-A-Phillips&repository=trimlight-select-plus&category=integration)
+
+Use the button above or add the repository manually.
 
 1. Go to **Settings → Marketplace → Add from link** and connect GitHub if requested.
 2. Paste the repository URL below. If prompted for a type, choose **Integration**.
@@ -33,17 +41,17 @@ Download `trimlight-select-plus.zip` from [Releases](https://github.com/David-A-
 
 Home Assistant downloads TrimPy during installation. Normal lighting commands stay on your LAN. Keep the controller on your local network.
 
-## Control House and Back Patio as one light
+## Control multiple controllers as one light
 
-1. Add House first. On Back Patio choose **Child of → House** during setup or under **Settings → Devices & services → Trimlight Select Plus → Back Patio → Configure**. Choose **Independent** to undo the link.
-2. Use the House light and its controls in scenes, dashboards and automations. Remove old references to the Back Patio light. The patio keeps a separate connection sensor.
-3. Save a design on House in the phone app, then close the app. Pick **Slot 9: CHRISTMAS** or another discovered effect on House. Every selection reads the latest House slot, plays it there, and sends its colors, counts, animation, speed and brightness to the patio as a temporary pattern. The patio's own copy can differ or be absent.
+1. Add the controller that stores your patterns first. This is your **primary**. When adding another controller, select the primary under **Child of**. For an existing controller, open **Settings → Devices & services → Trimlight Select Plus**, select the controller you want to link and choose **Configure**. Choose **Independent** to unlink it.
+2. Use the primary light and its controls in scenes, dashboards and automations. Remove references to the child light. Each child keeps its own connection sensor.
+3. Save a design on the primary in the phone app, then close the app. Select a saved effect on the primary light in Home Assistant. Each selection reads the latest design from the primary, plays it there and sends its colors, bulb counts, animation, speed and brightness to each child. Children play the design temporarily, even if their own saved patterns differ.
 4. New names appear at startup and every ten minutes. Run **Read controller patterns** to refresh now, or play immediately by name. Replace the example entity ID and name with yours.
 
 ```yaml
 action: trimlight_select_plus.play_named
 target:
-  entity_id: light.house
+  entity_id: light.trimlight
 data:
   name: XMAS
 ```
@@ -54,9 +62,9 @@ Home Assistant also sends RGB, custom designs and mode changes to linked control
 
 ### Copy the saved library into controller memory
 
-Run **Sync saved patterns to children** with House as the source. Review the response with **Apply changes** off. Enable it to overwrite matching slot numbers and fill empty ones. Child-only slots are preserved. Overwriting a slot can change what an existing timer displays. Each changed controller gets a backup under `.storage/trimlight_select_plus.backup.*` before writing. Each write is read back and checked. A failure stops the copy without rolling back previous slots.
+Run **Sync saved patterns to children** with the primary controller as the source. Review the response with **Apply changes** off. Enable it to overwrite matching slot numbers and fill empty ones. Child-only slots are preserved. Overwriting a slot can change what an existing timer displays. Each changed controller gets a backup under `.storage/trimlight_select_plus.backup.*` before writing. Each write is read back and checked. A failure stops the copy without rolling back previous slots.
 
-For independent lights use **Sync controller patterns** with explicit source and destination. From a checkout, `python3 sync_patterns.py House BackPatio --hosts 192.0.2.10 192.0.2.11` previews a copy using hardware names and example addresses. Append `--apply` to save a local backup under `controller-backups/` and copy changes.
+For independent lights use **Sync controller patterns** with explicit source and destination. From a checkout, `python3 sync_patterns.py "Primary" "Secondary" --hosts 192.0.2.10 192.0.2.11` previews a copy using example names and addresses. Replace both names with the controller names reported by the connection sensors and use your own IP addresses. Append `--apply` to save a local backup under `controller-backups/` and copy changes.
 
 ## Capture the device in a scene
 
@@ -75,7 +83,7 @@ After installing or updating, restart Home Assistant and reload the dashboard in
 
 ```yaml
 type: custom:trimlight-status
-entity: light.back_patio
+entity: light.trimlight
 ```
 
 The card shows Off · Timer, On, Unknown or Offline. On displays the last Home Assistant pattern, a sample of the colors, animation, speed and brightness when known. The controller confirms Manual or Timer mode only. App changes within Manual mode can leave the last design stale. After a restart the card shows the last stored HA design as unverified when available. Each linked controller reports its own mode. Without a known design the card shows Pattern unknown. Timer can still run a schedule stored in the app.
@@ -87,7 +95,7 @@ In **Settings → Tools → Actions**, choose **Trimlight Select Plus → Save a
 ```yaml
 action: trimlight_select_plus.save_and_play
 target:
-  entity_id: light.back_patio
+  entity_id: light.trimlight
 data:
   name: Candy Cane
   colors: "red,2,#FFB468,1"
@@ -99,9 +107,9 @@ data:
 Open **Settings → Automations & scenes → Scenes**. Create a scene, add the **light entity**, choose **HA: Candy Cane** as its effect and save. Select the named effect explicitly when editing a scene. Here is the equivalent entry in `scenes.yaml`.
 
 ```yaml
-- name: Patio holiday
+- name: Holiday lights
   entities:
-    light.back_patio:
+    light.trimlight:
       state: "on"
       effect: "HA: Candy Cane"
       brightness: 145
