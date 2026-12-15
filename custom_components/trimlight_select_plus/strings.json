@@ -1,0 +1,7 @@
+{
+  "config": {
+    "step": {"user": {"title": "Connect a Select Plus controller", "description": "Close the mobile app first. Connecting sends Home Assistant's local time to the controller.", "data": {"host": "IPv4 address", "name": "Name"}}},
+    "error": {"invalid_host": "Enter an IPv4 address.", "cannot_connect": "No valid Select Plus reply on TCP 8189. Check the address and close the phone app."},
+    "abort": {"already_configured": "This controller is already configured."}
+  }
+}

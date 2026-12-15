@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.zip
+.venv/
+local_controllers.json
+.env
+.env.*

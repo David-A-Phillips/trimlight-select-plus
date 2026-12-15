@@ -1,0 +1,90 @@
+show_pattern:
+  name: Show custom pattern
+  description: Preview repeating color segments in manual mode without changing saved slots.
+  target: &lights
+    entity:
+      integration: trimlight_select_plus
+      domain: light
+  fields:
+    segments:
+      name: Color segments
+      description: Enter one to seven rows of [red, green, blue, bulbs]. RGB values range from 0 to 255 and bulbs from 1 to 30.
+      required: true
+      example: '[[255, 0, 0, 2], [0, 255, 0, 2]]'
+      selector:
+        object: {}
+    animation: &animation
+      name: Animation
+      default: STATIC
+      selector:
+        select:
+          options: [STATIC, CHASE_FORWARD, CHASE_BACKWARD, MIDDLE_TO_OUT, OUT_TO_MIDDLE, STROBE, FADE, COMET_FORWARD, COMET_BACKWARD, WAVE_FORWARD, WAVE_BACKWARD, SOLID_FADE]
+    speed: &speed
+      name: Speed
+      default: 100
+      selector:
+        number: {min: 0, max: 255, step: 1}
+    brightness: &brightness
+      name: Brightness
+      default: 255
+      selector:
+        number: {min: 1, max: 255, step: 1}
+play_saved:
+  name: Play saved pattern
+  description: Display a numbered pattern from controller memory in manual mode.
+  target: *lights
+  fields:
+    slot:
+      name: Pattern number
+      required: true
+      selector:
+        number: {min: 1, max: 255, step: 1, mode: box}
+resume_timer:
+  name: Resume timer
+  description: Return control to the schedule stored on the controller.
+  target: *lights
+show_csv:
+  name: Show CSV pattern
+  description: Play repeating color,count pairs on one or more lights.
+  target: *lights
+  fields:
+    colors: &colors
+      name: Colors and bulb counts
+      description: Use up to seven color,count pairs with names or hex colors and counts from 1 to 30.
+      required: true
+      example: "red,2,#FFB468,1,green,2"
+      selector:
+        text: {}
+    animation: *animation
+    speed: *speed
+    brightness: *brightness
+save_pattern:
+  name: Save pattern
+  description: Create or replace a shared HA effect without changing any lights.
+  fields:
+    name: &pattern_name
+      name: Pattern name
+      description: Enter the name without the HA prefix.
+      required: true
+      example: "Porch glow"
+      selector:
+        text: {}
+    colors: *colors
+    animation: *animation
+    speed: *speed
+    brightness: *brightness
+delete_pattern:
+  name: Delete pattern
+  description: Remove a named pattern from Home Assistant only.
+  fields:
+    name: *pattern_name
+save_and_play:
+  name: Save and play pattern
+  description: Save or replace a shared effect and play it on the selected lights. Use the HA effect name in scenes.
+  target: *lights
+  fields:
+    name: *pattern_name
+    colors: *colors
+    animation: *animation
+    speed: *speed
+    brightness: *brightness

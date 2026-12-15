@@ -1,0 +1,102 @@
+<img src="custom_components/trimlight_select_plus/brand/icon.png" alt="Trimlight Select Plus roofline icon" width="96">
+
+# Trimlight Select Plus for Home Assistant
+
+Control legacy Trimlight Select Plus lights on your local network. Set a repeating bulb pattern, choose an animation, adjust speed and brightness, and recall the result from a Home Assistant scene. Each controller has its own light and connection sensor. Patterns saved in Home Assistant are shared across all controllers.
+
+This unofficial integration targets the [original Trimlight Android app](https://play.google.com/store/apps/details?id=com.spled.trimlight) and TCP port 8189. Trimlight Edge uses a different protocol. Manual and Timer mode, static RGB patterns and a forward chase have been tested on Select Plus hardware using the standalone tools. Other animations and firmware variants need field testing. The release targets Home Assistant Core 2026.12.
+
+## Install
+
+### Home Assistant Marketplace
+
+1. Go to **Settings → Marketplace → Add from link** and connect GitHub if requested.
+2. Paste the repository URL below. If prompted for a type, choose **Integration**.
+3. Select **Add**, open Trimlight Select Plus, install it and restart Home Assistant.
+
+```text
+https://github.com/David-A-Phillips/trimlight-select-plus
+```
+
+This is a [custom repository](https://www.home-assistant.io/integrations/marketplace/#custom-repositories). On installations using HACS, add the same URL in **Custom repositories** with type **Integration**.
+
+### Manual installation or upgrade
+
+Download `trimlight-select-plus.zip` from [Releases](https://github.com/David-A-Phillips/trimlight-select-plus/releases). Extract it beside `configuration.yaml`, merging the existing `custom_components` folder. Alternatively, copy the repository's `custom_components/trimlight_select_plus` directory into the existing `custom_components` folder. The manifest should be at `/config/custom_components/trimlight_select_plus/manifest.json`. Restart Home Assistant. Existing entries retain their controller addresses.
+
+### Connect a controller
+
+1. Check your Home Assistant time zone. Every handshake sends local time to the controller. Keep the phone app closed during setup.
+2. Open **Settings → Devices & services → Add integration → Trimlight Select Plus**. Enter the controller's LAN IPv4 address and a display name.
+3. Repeat for additional controllers. Reserve their IP addresses in your router. The address identifies the configuration entry.
+4. Open the device and check **Connection**. Its attributes include the controller name, configured pixel count and detected mode. The configured pixel count may exceed the installed length.
+
+Home Assistant downloads TrimPy during installation. Normal lighting commands stay on your LAN. Keep the controller on your local network.
+
+## Make your first scene
+
+In **Settings → Tools → Actions**, choose **Trimlight Select Plus → Save and play pattern**. Select the light or lights, then enter a name, color pairs, animation, speed and brightness. The action stores the design in Home Assistant and plays it immediately. For example, run this in YAML mode after substituting your entity ID.
+
+```yaml
+action: trimlight_select_plus.save_and_play
+target:
+  entity_id: light.back_patio
+data:
+  name: Candy Cane
+  colors: "red,2,#FFB468,1"
+  animation: CHASE_FORWARD
+  speed: 95
+  brightness: 145
+```
+
+Open **Settings → Automations & scenes → Scenes**. Create a scene, add the **light entity**, choose **HA: Candy Cane** as its effect and save. Select the named effect explicitly when editing a scene. Here is the equivalent entry in `scenes.yaml`.
+
+```yaml
+- name: Patio holiday
+  entities:
+    light.back_patio:
+      state: "on"
+      effect: "HA: Candy Cane"
+      brightness: 145
+```
+
+The scene references the saved design by name. Giving the scene its own brightness overrides the stored level. Reusing a pattern name updates all scenes that refer to it the next time they apply that effect. Use distinct names for variants. Keep a saved effect available while a scene uses it.
+
+### Pattern controls
+
+| Field | Values |
+| --- | --- |
+| Colors | One to seven color,count pairs. Each count is 1–30 consecutive bulbs. Use names or six-digit hex RGB. Quote CSV in YAML. |
+| Animation | Static, forward or backward chase, wave or comet, middle to out, out to middle, fade, solid fade or strobe. |
+| Speed | 0–255 |
+| Brightness | 1–255. Use light.turn_off to exit Manual. |
+
+Try `warmwhite,1,off,3` for spaced accent lights. Use `red,2,white,2,blue,2` for repeating stripes. The controller repeats the pattern along the installed lights. Avoid strobe around people sensitive to flashing lights.
+
+### Actions and scheduling
+
+| Action in trimlight_select_plus | Purpose |
+| --- | --- |
+| save_and_play | Save or replace a design and play it on the selected lights. |
+| save_pattern / delete_pattern | Maintain the shared library without sending lighting commands. |
+| show_csv / show_pattern | Play a temporary design from CSV or RGB and count rows. For scene recall, save a named pattern. |
+| play_saved | Request a pattern by controller slot number. Verify slot numbers on each device. |
+| resume_timer | Return control to the onboard schedule. |
+
+See the [automation guide](AUTOMATION.md) for scripts, named colors and schedules. The [optional Home Assistant package](examples/trimlight_package.yaml) includes two scenes, a script and a weekly schedule with a December override. Installation alone does not activate a schedule.
+
+## Behavior and troubleshooting
+
+- **On** requests Manual mode. **Off** returns to Timer. Disable conflicting daily timers and calendar events in the app if you want Home Assistant to control all schedules. An active onboard event can illuminate lights in Timer mode.
+- The light represents manual control. The integration reads mode after a command and polls every two minutes. Actual illumination, colors and animation are not available from the greeting. A successful mode check cannot confirm the pattern. The app may change colors without Home Assistant detecting it.
+- Commands to multiple controllers run independently. Animation phases may drift. No controller slots or onboard schedules are overwritten.
+- If the controller is busy, close the mobile app and check LAN connectivity to TCP 8189. Connection attempts retry up to four times per session. A command already sent is never replayed automatically.
+- From a copy of this repository, run `python3 check_controllers.py 192.0.2.10` with your own address on a computer on the LAN. See the [test guide](AUTOMATION.md) for a temporary pattern test. Do not post private addresses in issues.
+
+## Development
+
+Run `python3 -m unittest discover -s tests -v` with Python 3.11 or newer. Tests simulate the controller streams and Home Assistant entities. Build the manual installation archive with `python3 tools/package.py`. Verify changes against your target Home Assistant version and controller before relying on unattended schedules.
+
+## License and credits
+
+[GPL-3.0-only](LICENSE). The local transport follows the Select protocol documented by [Ethan Dye's TrimPy](https://github.com/ecdye/TrimPy). TrimPy supplies animation identifiers. This community project is independent of Trimlight and Home Assistant.

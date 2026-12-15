@@ -1,0 +1,84 @@
+# Optional HA package. Confirm entity IDs and edit times before enabling.
+schedule:
+  trimlight_evenings:
+    name: Trimlight evenings
+    monday: &weekday
+      - from: "18:00:00"
+        to: "22:00:00"
+    tuesday: *weekday
+    wednesday: *weekday
+    thursday: *weekday
+    friday: &weekend
+      - from: "18:00:00"
+        to: "23:00:00"
+    saturday: *weekend
+    sunday: *weekday
+
+scene:
+  - name: Trimlight evening glow
+    entities:
+      light.whole_house:
+        state: "on"
+        effect: "HA: Warm Accents"
+      light.back_patio:
+        state: "on"
+        effect: "HA: Warm Accents"
+        brightness: 95
+  - name: Trimlight holiday
+    entities:
+      light.whole_house:
+        state: "on"
+        effect: "HA: Holiday Chase"
+      light.back_patio:
+        state: "on"
+        effect: "HA: Holiday Chase"
+
+script:
+  trimlight_custom:
+    alias: Trimlight custom colors
+    mode: queued
+    fields:
+      colors:
+        name: Colors and counts
+        required: true
+        example: "red,2,white,1,blue,2"
+        selector:
+          text: {}
+    sequence:
+      - action: trimlight_select_plus.show_csv
+        target:
+          entity_id: &both
+            - light.whole_house
+            - light.back_patio
+        data:
+          colors: "{{ colors }}"
+          brightness: 135
+
+automation:
+  - id: trimlight_evenings_shared
+    alias: Trimlight scheduled evenings
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: schedule.trimlight_evenings
+        to: ["on", "off"]
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: *both
+        from: "unavailable"
+        to: ["on", "off"]
+    conditions:
+      - condition: template
+        value_template: "{{ states('schedule.trimlight_evenings') in ['on', 'off'] }}"
+    actions:
+      - choose:
+          - conditions: "{{ is_state('schedule.trimlight_evenings', 'on') }}"
+            sequence:
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ 'scene.trimlight_holiday' if now().month == 12 else 'scene.trimlight_evening_glow' }}"
+        default:
+          - action: light.turn_off
+            target:
+              entity_id: *both

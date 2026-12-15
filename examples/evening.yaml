@@ -1,0 +1,38 @@
+alias: Trimlight evening
+description: Run a shared holiday pattern at sunset and return to the onboard timer at 11 PM.
+triggers:
+  - trigger: sun
+    event: sunset
+    id: start
+  - trigger: time
+    at: "23:00:00"
+    id: stop
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+        sequence:
+          - action: trimlight_select_plus.show_pattern
+            target:
+              entity_id:
+                - light.whole_house
+                - light.back_patio
+            data:
+              segments:
+                - [255, 0, 0, 2]
+                - [255, 185, 95, 1]
+                - [0, 180, 30, 2]
+              animation: CHASE_FORWARD
+              speed: 90
+              brightness: 150
+      - conditions:
+          - condition: trigger
+            id: stop
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id:
+                - light.whole_house
+                - light.back_patio
+mode: restart
