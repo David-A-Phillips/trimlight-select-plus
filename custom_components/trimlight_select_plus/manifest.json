@@ -1,6 +1,7 @@
 {
   "domain": "trimlight_select_plus",
   "name": "Trimlight Select Plus",
+  "categories": ["lighting.led_strips_controllers"],
   "codeowners": ["@David-A-Phillips"],
   "config_flow": true,
   "dependencies": ["frontend", "http"],
