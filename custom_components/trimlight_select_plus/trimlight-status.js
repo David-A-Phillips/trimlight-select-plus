@@ -66,8 +66,9 @@
     render() {
       if (!this.ha || !this.config) return;
       const states = this.ha.states;
+      const children = new Set(Object.values(states).map(s => s.attributes.trimlight_child_light).filter(Boolean));
       const ids = this.config.entities || (this.config.entity ? [this.config.entity] :
-        Object.keys(states).filter(id => id.startsWith("light.") &&
+        Object.keys(states).filter(id => id.startsWith("light.") && !children.has(id) &&
           (states[id].attributes.trimlight_select_plus || this.ha.entities?.[id]?.platform === "trimlight_select_plus")));
       const rows = ids.map(id => states[id]);
       if (this.previous?.length === rows.length && rows.every((s,i) => s === this.previous[i])) return;
@@ -78,7 +79,7 @@
       add(header,"span","",this.config.title || "Trimlight");
       if (!rows.length) add(this.card,"section","sub","No Trimlight Select Plus lights found.");
       rows.forEach((state,i) => {
-        const a = state?.attributes || {};
+        let a = state?.attributes || {};
         const section = add(this.card,"section");
         const line = add(section,"div","line");
         add(line,"span","name",a.friendly_name || ids[i]);
@@ -86,19 +87,28 @@
         const offline = !state || state.state === "unavailable";
         const label = offline ? "Offline" : active ? "On" : state.state === "off" ? "Off · Timer" : "Unknown";
         add(line,"span","pill " + (active ? "on" : offline ? "offline" : ""),label);
+        for (const child of a.mirrors || []) {
+          const mode = child.mode || "unknown";
+          const mismatch = mode !== a.controller_mode;
+          add(section,"div",mismatch ? "sub offline" : "sub",
+            child.name + " · " + mode + (mismatch && mode !== "offline" ? " · mode mismatch" : ""));
+        }
         if (!active) return;
+        const historical = !!a.last_pattern;
+        if (historical) a = a.last_pattern;
         if (!["preview","saved"].includes(a.last_command)) {
           add(section,"div","sub","Manual mode · Pattern unknown");
           return;
         }
         const title = a.effect && !["off","Custom pattern"].includes(a.effect)
           ? a.effect.replace(/^HA: /,"") : a.color_pattern || "Custom pattern";
-        add(section,"div","pattern",title);
+        add(section,"div","pattern",a.pattern_name ? a.pattern_name + " · Slot " + a.slot : title);
         drawStrip(section,a.segments);
         const detail = [a.animation?.toLowerCase().replaceAll("_"," ")];
         if (a.animation && a.animation !== "STATIC" && a.speed != null) detail.push("speed " + a.speed);
-        if (a.brightness != null) detail.push(Math.round(a.brightness * 100 / 255) + "% brightness");
-        add(section,"div","sub",["Last HA command", ...detail].filter(Boolean).join(" · "));
+        const brightness = a.pattern_brightness ?? a.brightness;
+        if (brightness != null) detail.push(Math.round(brightness * 100 / 255) + "% brightness");
+        add(section,"div","sub",[historical ? "Last HA pattern · unverified" : "Last HA command", ...detail].filter(Boolean).join(" · "));
       });
     }
   }

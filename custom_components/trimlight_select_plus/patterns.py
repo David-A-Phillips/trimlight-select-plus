@@ -48,6 +48,7 @@ class Library:
         self.items = {}
         self.lock = asyncio.Lock()
         self.listeners = set()
+        self.controllers = {}
 
     async def load(self):
         items = await self.store.async_load()

@@ -88,3 +88,63 @@ save_and_play:
     animation: *animation
     speed: *speed
     brightness: *brightness
+read_patterns:
+  name: Read controller patterns
+  description: Refresh the effect list and return saved patterns from slots 1–30.
+  fields:
+    destination: &controller
+      name: Controller
+      required: true
+      selector:
+        entity: {integration: trimlight_select_plus, domain: light}
+sync_patterns:
+  name: Sync controller patterns
+  description: Copy occupied source slots to the same destination numbers. Leave other slots alone.
+  fields:
+    source:
+      name: Primary controller
+      required: true
+      selector:
+        entity: {integration: trimlight_select_plus, domain: light}
+    destination:
+      <<: *controller
+      name: Destination controller
+    apply: &apply
+      name: Apply changes
+      description: Enable to back up and overwrite destination slots. Disabled only previews changes.
+      default: false
+      selector:
+        boolean: {}
+write_pattern:
+  name: Write pattern to controller
+  description: Copy one Home Assistant design into controller memory. Use a name of up to 24 ASCII characters.
+  fields:
+    destination: *controller
+    name: *pattern_name
+    slot:
+      name: Destination slot
+      required: true
+      selector:
+        number: {min: 1, max: 30, step: 1, mode: box}
+    apply: *apply
+play_named:
+  name: Play controller pattern by name
+  description: Read the latest design from the primary controller and play it on the primary and its children.
+  target: *lights
+  fields:
+    name:
+      name: Controller pattern name
+      required: true
+      example: "XMAS"
+      selector:
+        text: {}
+sync_children:
+  name: Sync saved patterns to children
+  description: Copy the primary library into child memory by slot number. Normal playback works without this step.
+  fields:
+    source:
+      name: Primary controller
+      required: true
+      selector:
+        entity: {integration: trimlight_select_plus, domain: light}
+    apply: *apply

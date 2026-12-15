@@ -44,6 +44,10 @@ def load_light():
 class LightTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.coordinator = Mock()
+        self.coordinator.followers.return_value = []
+        self.coordinator.last_pattern = None
+        self.coordinator.client.read_slots = AsyncMock(side_effect=lambda slots, expected: {
+            n: protocol.Record.design(f"Test {n}", [[255, 0, 0, 1]], 0, 100, 150) for n in slots})
         self.coordinator.library = SimpleNamespace(items=patterns.DEFAULTS.copy())
         self.coordinator.data = protocol.Identity("House", 600, None)
         self.coordinator.async_set_updated_data.side_effect = lambda info: setattr(self.coordinator, "data", info)
@@ -239,3 +243,81 @@ class LightTests(unittest.IsolatedAsyncioTestCase):
                          ("red,2,green,3", "CHASE_FORWARD", 83))
         self.exchange.assert_awaited_once_with(protocol.MANUAL, protocol.preview(
             [[255, 0, 0, 2], [0, 255, 0, 3]], 1, 83, 110))
+
+    def mirror(self):
+        child = Mock()
+        child.data = protocol.Identity("BackPatio", 600, "manual")
+        child.client.apply_mode = AsyncMock(return_value=child.data)
+        self.coordinator.followers.return_value = [("Back Patio", child)]
+        return child
+
+    async def test_primary_fresh_on_every_play(self):
+        child = self.mirror()
+        for color in (20, 230):
+            design = [[color, 10, 50, 2]]
+            item = protocol.Record.design("XMAS", design, 1, 80, 150)
+            self.coordinator.client.read_slots.side_effect = None
+            self.coordinator.client.read_slots.return_value = {12: item}
+            await self.light.async_turn_on(effect="Slot 12: XMAS")
+            self.exchange.assert_awaited_with(protocol.MANUAL, protocol.saved(12))
+            child.client.apply_mode.assert_awaited_with(
+                protocol.MANUAL, protocol.preview(design, 1, 80, 150))
+            attrs = self.light.extra_state_attributes
+            self.assertEqual(attrs["pattern_name"], "XMAS")
+            self.assertEqual(attrs["segments"], design)
+            self.assertEqual(attrs["mirrors"], [{"name": "Back Patio", "mode": "manual"}])
+        self.assertEqual(self.coordinator.client.read_slots.await_count, 2)
+        child.client.read_slots.assert_not_called()
+        child.client.write_slot.assert_not_called()
+
+    async def test_mirror_named_new_pattern_and_duplicates(self):
+        child = self.mirror()
+        item = protocol.Record.design("XMAS", [[0, 0, 255, 1]], 0, 5, 70)
+        self.coordinator.scan = AsyncMock(return_value={24: item})
+        self.coordinator.client.read_slots.side_effect = None
+        self.coordinator.client.read_slots.return_value = {24: item}
+        await self.light.async_play_named("xmas")
+        child.client.apply_mode.assert_awaited_once()
+        self.coordinator.scan.return_value = {23: item, 24: item}
+        with self.assertRaisesRegex(RuntimeError, "Multiple"):
+            await self.light.async_play_named("xmas")
+        with self.assertRaisesRegex(RuntimeError, "No primary"):
+            await self.light.async_play_named("missing")
+        child.client.apply_mode.assert_awaited_once()
+
+    async def test_missing_slot_never_uses_local_pattern(self):
+        child = self.mirror()
+        self.coordinator.client.read_slots.side_effect = None
+        self.coordinator.client.read_slots.return_value = {}
+        with self.assertRaises(RuntimeError):
+            await self.light.async_play_saved(9)
+        self.exchange.assert_not_awaited()
+        child.client.apply_mode.assert_not_awaited()
+
+    async def test_mirror_rgb_and_timer(self):
+        child = self.mirror()
+        await self.light.async_turn_on(rgb_color=(100, 25, 35))
+        self.assertEqual(child.client.apply_mode.await_args, self.exchange.await_args)
+        child.client.apply_mode.return_value = protocol.Identity("BackPatio", 600, "timer")
+        await self.light.async_turn_off()
+        child.client.apply_mode.assert_awaited_with(protocol.TIMER)
+
+    async def test_child_failure_is_visible(self):
+        self.coordinator.followers.return_value = [("Patio", None)]
+        with self.assertRaisesRegex(RuntimeError, "Patio is unavailable"):
+            await self.light.async_turn_off()
+        self.exchange.assert_awaited_with(protocol.TIMER)
+        self.assertEqual(self.light.extra_state_attributes["mirrors"][0]["mode"], "offline")
+
+    async def test_saved_history_keeps_the_played_version(self):
+        await self.light.async_play_saved(9)
+        snapshot = self.coordinator.remember.call_args.args[0]
+        self.light.set_records({9: protocol.Record.design("Edited", [[1, 2, 3, 1]], 0, 0, 10)})
+        self.assertEqual(self.light.extra_state_attributes["pattern_name"], "Test 9")
+        self.coordinator.last_pattern = snapshot
+        restored = load_light()(SimpleNamespace(
+            runtime_data=self.coordinator, unique_id="house", title="House"))
+        self.assertIsNone(restored.extra_state_attributes["last_command"])
+        self.assertEqual(restored.extra_state_attributes["last_pattern"]["pattern_name"], "Test 9")
+        self.coordinator.data = protocol.Identity("House", 600, "timer")
+        self.assertNotIn("last_pattern", restored.extra_state_attributes)

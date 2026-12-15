@@ -79,15 +79,32 @@ class Controller:
             await asyncio.sleep(1)
             return await self._session(())
 
-    async def _session(self, commands, on_retry=None) -> Identity:
+    async def read_slots(self, slots=range(1, 31), *, expected=None):
+        """Read fixed-size records in one session, including empty slots."""
+        async with self.lock:
+            return await self._session((), slots=slots, expected=expected)
+
+    async def write_slot(self, slot, record, previous, expected):
+        """Guard against changes since backup and verify in a fresh session."""
+        async with self.lock:
+            await self._session((), slots=[slot], expected=expected, change=(record, previous))
+            actual = await self._session((), slots=[slot], expected=expected)
+            if actual.get(slot) != record:
+                raise ValueError(f"Slot {slot} did not match after writing")
+
+    async def _session(self, commands, on_retry=None, *, slots=None, expected=None, change=None):
         for attempt in range(1, MAX_ATTEMPTS + 1):
             writer = None
             connected = False
             try:
-                async with asyncio.timeout(ATTEMPT_TIMEOUT):
+                async with asyncio.timeout(15 if slots is not None else ATTEMPT_TIMEOUT):
                     reader, writer = await asyncio.open_connection(self.host, self.port)
                     identity = await self._greet(reader, writer)
                     connected = True
+                    if expected and (identity.name, identity.pixels) != (expected.name, expected.pixels):
+                        raise ValueError("Controller identity changed, check the configured address")
+                    if slots is not None:
+                        return await self._records(reader, writer, slots, change)
                     self.last_reply = b""
                     for index, command in enumerate(commands):
                         if index:
@@ -108,6 +125,29 @@ class Controller:
                 if writer is not None and not writer.is_closing():
                     writer.close()
             await asyncio.sleep(attempt)
+
+    async def _records(self, reader, writer, slots, change):
+        records = {}
+        for slot in slots:
+            if not 1 <= slot <= 30:
+                raise ValueError("Expected controller slot 1–30")
+            writer.write(frame(22, bytes([slot])))
+            await writer.drain()
+            reply = await reader.readexactly(60)
+            if reply != b"\x5a" + b"\xff" * 58 + b"\xa5":
+                if reply[:2] != bytes([90, slot]) or reply[-1] != 165:
+                    raise ValueError(f"Malformed response for slot {slot}")
+                records[slot] = Record(reply[2:59])
+            if change:
+                record, previous = change
+                if records.get(slot) != previous:
+                    raise ValueError(f"Slot {slot} changed since backup")
+                writer.write(frame(5 if previous else 6, bytes([slot]) + record.raw))
+                await writer.drain()
+                await self._read_until_idle(reader, 0.5)
+            else:
+                await asyncio.sleep(0.06)
+        return records
 
     async def _greet(self, reader, writer) -> Identity:
         writer.write(hello(self.clock()))
@@ -140,3 +180,59 @@ class Controller:
                 break
             data.extend(chunk)
         return bytes(data)
+
+
+@dataclass(frozen=True)
+class Record:
+    """Preserve all 57 bytes, including padding and legacy animation formats."""
+    raw: bytes
+
+    def __post_init__(self):
+        if len(self.raw) != 57 or not self.name.isprintable():
+            raise ValueError("Invalid saved pattern")
+
+    @property
+    def name(self):
+        return self.raw[:24].rstrip(b"\x00\xff").decode("ascii").strip()
+
+    @classmethod
+    def design(cls, name, segments, animation, speed, brightness):
+        if not name.isascii() or not name.isprintable() or not 1 <= len(name.strip()) <= 24:
+            raise ValueError("Use a printable ASCII name of 1–24 characters")
+        body = preview(segments, animation, speed, brightness)[4:35]
+        return cls(name.strip().encode().ljust(24, b"\0") + b"\0\x02" + body)
+
+    def details(self):
+        counts = self.raw[29:36]
+        if self.raw[25] != 2 or max(counts) > 30 or not any(counts):
+            return {"name": self.name}
+        return dict(name=self.name, animation_id=self.raw[26], speed=self.raw[27],
+                    brightness=self.raw[28], segments=[
+                        [*self.raw[36+i*3:39+i*3], count]
+                        for i, count in enumerate(counts) if count
+                    ])
+
+
+async def copy_records(client, identity, source, destination, backup, *, apply=False):
+    """Copy populated slots only. Never erase destination-only records."""
+    changed = {n: item for n, item in source.items() if destination.get(n) != item}
+    report = {
+        "changes": [{"slot": n, "before": destination[n].name if n in destination else None,
+                     "after": item.name} for n, item in changed.items()],
+        "unchanged": sorted(source.keys() - changed.keys()),
+        "preserved": sorted(destination.keys() - source.keys()),
+        "verified": [],
+    }
+    if not apply or not changed:
+        return report
+    report["backup"] = await backup(destination)
+    for slot, record in changed.items():
+        try:
+            await client.write_slot(slot, record, destination.get(slot), identity)
+        except (OSError, EOFError, ValueError) as exc:
+            raise ValueError(
+                f"Stopped at slot {slot} ({exc or type(exc).__name__}). "
+                f"Verified {report['verified']}. Backup {report['backup']}. Refresh before retrying."
+            ) from exc
+        report["verified"].append(slot)
+    return report

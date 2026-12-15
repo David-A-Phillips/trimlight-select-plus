@@ -188,3 +188,71 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         for code, expected in [(1, "manual"), (0, "timer"), (2, None)]:
             self.reply = self.reply[:2] + bytes([code]) + self.reply[3:]
             self.assertEqual((await self.client.exchange()).mode, expected)
+
+
+class PatternMemory(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from protocol import Record
+        self.item = Record.design("XMAS", [[255, 0, 1, 3], [20, 70, 80, 2]], 1, 75, 145)
+
+    async def test_exact_saved_layout(self):
+        from protocol import Record
+        raw = b"XMAS" + b"\xff" * 21 + bytes.fromhex("02 014b91 03020000000000 ff0001 144650") + bytes(15)
+        self.assertEqual(Record(raw).details(), self.item.details())
+        self.assertEqual(self.item.details()["segments"], [[255, 0, 1, 3], [20, 70, 80, 2]])
+        self.assertEqual(self.item.raw[26:], raw[26:])
+        with self.assertRaises(ValueError):
+            Record.design("X" * 25, [[1, 2, 3, 4]], 0, 100, 150)
+
+    async def test_empty_record_and_wrong_slot(self):
+        client = Controller("house", None)
+        reader = asyncio.StreamReader()
+        writer = Mock(drain=AsyncMock())
+        reader.feed_data(b"\x5a" + b"\xff" * 58 + b"\xa5")
+        reader.feed_data(b"\x5a\x09" + self.item.raw + b"\xa5")
+        self.assertEqual(await client._records(reader, writer, [8, 9], None), {9: self.item})
+        self.assertEqual(writer.write.call_args.args[0].hex(), "5a16000109a5")
+        reader.feed_data(b"\x5a\x08" + self.item.raw + b"\xa5")
+        with self.assertRaises(ValueError):
+            await client._records(reader, writer, [9], None)
+
+    async def test_backup_then_write_only_differences(self):
+        from protocol import copy_records
+        client = AsyncMock()
+        backup = AsyncMock(return_value="backup")
+        source, target = {2: self.item, 4: self.item}, {4: self.item, 5: self.item}
+        report = await copy_records(client, "house", source, target, backup)
+        self.assertEqual(report["preserved"], [5])
+        backup.assert_not_awaited()
+        client.write_slot.assert_not_awaited()
+        report = await copy_records(client, "house", source, target, backup, apply=True)
+        backup.assert_awaited_once_with(target)
+        client.write_slot.assert_awaited_once_with(2, self.item, None, "house")
+        self.assertEqual(report["verified"], [2])
+
+    async def test_create_update_and_guard(self):
+        from protocol import frame
+        client = Controller("house", None)
+        for previous, opcode in [(None, 6), (self.item, 5)]:
+            reader = asyncio.StreamReader()
+            writer = Mock(drain=AsyncMock())
+            payload = b"\x09" + self.item.raw if previous else b"\xff" * 58
+            reader.feed_data(b"\x5a" + payload + b"\xa5")
+            reader.feed_eof()
+            await client._records(reader, writer, [9], (self.item, previous))
+            self.assertEqual(writer.write.call_args.args[0], frame(opcode, b"\x09" + self.item.raw))
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"\x5a" + b"\xff" * 58 + b"\xa5")
+        writer.reset_mock()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            await client._records(reader, writer, [9], (self.item, self.item))
+        writer.write.assert_called_once_with(frame(22, b"\x09"))
+
+    async def test_failed_verification_stops_copy(self):
+        from protocol import copy_records
+        client = Controller("house", None)
+        client._session = AsyncMock(side_effect=[{}, {}])
+        with self.assertRaisesRegex(ValueError, "Stopped at slot 9.*Backup test"):
+            await copy_records(client, "house", {9: self.item, 10: self.item}, {},
+                               AsyncMock(return_value="test"), apply=True)
+        self.assertEqual(client._session.await_count, 2)

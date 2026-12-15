@@ -1,7 +1,33 @@
 {
   "config": {
-    "step": {"user": {"title": "Connect a Select Plus controller", "description": "Close the mobile app first. Connecting sends Home Assistant's local time to the controller.", "data": {"host": "IPv4 address", "name": "Name"}}},
-    "error": {"invalid_host": "Enter an IPv4 address.", "cannot_connect": "No valid Select Plus reply on TCP 8189. Check the address and close the phone app."},
-    "abort": {"already_configured": "This controller is already configured."}
+    "step": {
+      "user": {
+        "title": "Connect a Select Plus controller",
+        "description": "Close the mobile app first. Connecting sends Home Assistant's local time to the controller.",
+        "data": {
+          "host": "IPv4 address",
+          "name": "Name",
+          "parent": "Child of"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Enter an IPv4 address.",
+      "cannot_connect": "No valid Select Plus reply on TCP 8189. Check the address and close the phone app."
+    },
+    "abort": {
+      "already_configured": "This controller is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mirror a primary controller",
+        "description": "Select a primary to control both lights from one entity. The child keeps its connection sensor. Choose Independent to restore separate controls.",
+        "data": {
+          "parent": "Child of"
+        }
+      }
+    }
   }
 }

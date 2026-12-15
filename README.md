@@ -33,6 +33,31 @@ Download `trimlight-select-plus.zip` from [Releases](https://github.com/David-A-
 
 Home Assistant downloads TrimPy during installation. Normal lighting commands stay on your LAN. Keep the controller on your local network.
 
+## Control House and Back Patio as one light
+
+1. Add House first. On Back Patio choose **Child of → House** during setup or under **Settings → Devices & services → Trimlight Select Plus → Back Patio → Configure**. Choose **Independent** to undo the link.
+2. Use the House light and its controls in scenes, dashboards and automations. Remove old references to the Back Patio light. The patio keeps a separate connection sensor.
+3. Save a design on House in the phone app, then close the app. Pick **Slot 9: CHRISTMAS** or another discovered effect on House. Every selection reads the latest House slot, plays it there, and sends its colors, counts, animation, speed and brightness to the patio as a temporary pattern. The patio's own copy can differ or be absent.
+4. New names appear at startup and every ten minutes. Run **Read controller patterns** to refresh now, or play immediately by name. Replace the example entity ID and name with yours.
+
+```yaml
+action: trimlight_select_plus.play_named
+target:
+  entity_id: light.house
+data:
+  name: XMAS
+```
+
+Names are case-insensitive. For duplicate names use **Play saved pattern** with the primary slot number. If a slot is empty, renamed or unreadable, playback stops before sending that design. Legacy formats without decodable colors cannot be mirrored. A failed command to one device can leave the other running.
+
+Home Assistant also sends RGB, custom designs and mode changes to linked controllers. A bare Manual command changes mode only. For matching output select a design explicitly. Playing in the phone app or triggering an onboard schedule does not trigger mirroring. Animation timing can drift.
+
+### Copy the saved library into controller memory
+
+Run **Sync saved patterns to children** with House as the source. Review the response with **Apply changes** off. Enable it to overwrite matching slot numbers and fill empty ones. Child-only slots are preserved. Overwriting a slot can change what an existing timer displays. Each changed controller gets a backup under `.storage/trimlight_select_plus.backup.*` before writing. Each write is read back and checked. A failure stops the copy without rolling back previous slots.
+
+For independent lights use **Sync controller patterns** with explicit source and destination. From a checkout, `python3 sync_patterns.py House BackPatio --hosts 192.0.2.10 192.0.2.11` previews a copy using hardware names and example addresses. Append `--apply` to save a local backup under `controller-backups/` and copy changes.
+
 ## Capture the device in a scene
 
 Each controller has a **Light** (power, brightness, effects and solid RGB), an **Animation** dropdown, a **Speed** slider, a **Color pattern** text field and a read-only **Connection** sensor.
@@ -53,7 +78,7 @@ type: custom:trimlight-status
 entity: light.back_patio
 ```
 
-The card shows Off · Timer, On, Unknown or Offline. On displays the last Home Assistant pattern, a sample of the colors, animation, speed and brightness when known. The controller confirms Manual or Timer mode only. App changes within Manual mode can leave the last design stale. After a restart an active controller can show Pattern unknown. Timer can still run a schedule stored in the app.
+The card shows Off · Timer, On, Unknown or Offline. On displays the last Home Assistant pattern, a sample of the colors, animation, speed and brightness when known. The controller confirms Manual or Timer mode only. App changes within Manual mode can leave the last design stale. After a restart the card shows the last stored HA design as unverified when available. Each linked controller reports its own mode. Without a known design the card shows Pattern unknown. Timer can still run a schedule stored in the app.
 
 ## Save a named effect instead
 
@@ -102,7 +127,10 @@ Try `warmwhite,1,off,3` for spaced accent lights. Use `red,2,white,2,blue,2` for
 | save_and_play | Save or replace a design and play it on the selected lights. |
 | save_pattern / delete_pattern | Maintain the shared library without sending lighting commands. |
 | show_csv / show_pattern | Play a temporary design from CSV or RGB and count rows. For scene recall, save a named pattern. |
-| play_saved | Request a pattern by controller slot number. Verify slot numbers on each device. |
+| play_saved / play_named | Play the latest primary slot by number or unique name. |
+| read_patterns | Read slots 1–30 and refresh effects. |
+| write_pattern | Write a named HA design to a slot. Use a printable ASCII name of up to 24 characters. |
+| sync_patterns / sync_children | Preview or apply a one-way copy. Memory management actions require an administrator. |
 | resume_timer | Return control to the onboard schedule. |
 
 See the [automation guide](AUTOMATION.md) for scripts, named colors and schedules. The [optional Home Assistant package](examples/trimlight_package.yaml) includes two scenes, a script and a weekly schedule with a December override. Installation alone does not activate a schedule.
@@ -111,7 +139,7 @@ See the [automation guide](AUTOMATION.md) for scripts, named colors and schedule
 
 - **On** requests Manual mode. **Off** returns to Timer. Disable conflicting daily timers and calendar events in the app if you want Home Assistant to control all schedules. An active onboard event can illuminate lights in Timer mode.
 - The light represents manual control. The integration reads mode after a command and polls every two minutes. Actual illumination, colors and animation are not available from the greeting. A successful mode check cannot confirm the pattern. The app may change colors without Home Assistant detecting it.
-- Commands to multiple controllers run independently. Animation phases may drift. No controller slots or onboard schedules are overwritten.
+- Commands to multiple controllers run independently. Animation phases may drift. Only explicit memory writes and syncs with Apply changes enabled overwrite controller slots. Onboard schedules are never copied.
 - If the controller is busy, close the mobile app and check LAN connectivity to TCP 8189. Connection attempts retry up to four times per session. A command already sent is never replayed automatically.
 - From a copy of this repository, run `python3 check_controllers.py 192.0.2.10` with your own address on a computer on the LAN. See the [test guide](AUTOMATION.md) for a temporary pattern test. Do not post private addresses in issues.
 

@@ -32,4 +32,18 @@ card.hass = {states:{"light.example":state("on")}};
 assert.ok(card.card.labels().includes("Manual mode · Pattern unknown"));
 card.setConfig({entity:"light.other"});
 assert.deepEqual(card.card.labels(), ["Trimlight","light.other","Offline"]);
+card.setConfig({});
+card.hass = {states:{"light.house":state("on", {
+  controller_mode:"manual", mirrors:[{name:"Patio",mode:"timer"}],
+  last_pattern:{last_command:"saved", pattern_name:"XMAS", slot:10, animation:"STATIC",
+                pattern_brightness:102, segments:[[0,255,0,2]]}
+})}};
+assert.deepEqual(card.card.labels(), ["Trimlight","light.house","On","Patio · timer · mode mismatch",
+  "XMAS · Slot 10","Last HA pattern · unverified · static · 40% brightness"]);
+card.hass = {states:{
+  "light.house":state("off", {mirrors:[{name:"Patio",mode:"offline"}]}),
+  "light.patio":state("unavailable"),
+  "binary_sensor.patio":{state:"off",attributes:{trimlight_child_light:"light.patio"}}
+}};
+assert.deepEqual(card.card.labels(), ["Trimlight","light.house","Off · Timer","Patio · offline"]);
 console.log("Status card checks passed");

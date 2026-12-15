@@ -11,10 +11,12 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import Platform
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers import config_validation as cv, service
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from . import memory
 from .protocol import Controller
 from .patterns import Library
 
@@ -35,6 +37,7 @@ async def async_setup(hass, config):
     library = Library(Store(hass, 1, DOMAIN + ".patterns"))
     await library.load()
     hass.data[DOMAIN] = library
+    memory.register(hass, DOMAIN, library)
 
     async def edit_library(call):
         fields = dict(call.data)
@@ -64,6 +67,7 @@ async def async_setup(hass, config):
             **options,
             vol.Required("segments"): vol.All([SEGMENT], vol.Length(min=1, max=7)),
         },
+        "play_named": name_schema,
         "play_saved": {vol.Required("slot"): vol.All(BYTE, vol.Range(min=1))},
         "resume_timer": {},
     }
@@ -82,7 +86,39 @@ class Coordinator(DataUpdateCoordinator):
             config_entry=entry, update_interval=timedelta(minutes=2),
         )
         self.library = hass.data[DOMAIN]
+        self.entry_id = entry.entry_id
+        self.parent = entry.options.get("parent")
+        self.light = None
         self.client = Controller(entry.data["host"], dt_util.now)
+
+        self.history = Store(hass, 1, f"{DOMAIN}.last.{entry.entry_id}")
+        self.last_pattern = None
+
+    def followers(self):
+        return [(entry.title, self.library.controllers.get(entry.entry_id))
+                for entry in self.hass.config_entries.async_entries(DOMAIN)
+                if entry.options.get("parent") == self.entry_id and not entry.disabled_by]
+
+    def notify_parent(self):
+        parent = self.library.controllers.get(self.parent)
+        if parent and parent.light:
+            parent.light.async_write_ha_state()
+
+    def remember(self, snapshot):
+        self.last_pattern = snapshot
+        self.history.async_delay_save(lambda: self.last_pattern, 1)
+
+    async def scan(self):
+        records = await self.client.read_slots(expected=self.data)
+        if self.light:
+            self.light.set_records(records)
+        return records
+
+    async def discover(self, now=None):
+        try:
+            await self.scan()
+        except (OSError, EOFError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Pattern discovery failed for %s: %r", self.data.name, exc)
 
     async def _async_update_data(self):
         try:
@@ -93,12 +129,28 @@ class Coordinator(DataUpdateCoordinator):
 
 async def async_setup_entry(hass, entry):
     entry.runtime_data = coordinator = Coordinator(hass, entry)
+    coordinator.last_pattern = await coordinator.history.async_load()
     await coordinator.async_config_entry_first_refresh()
+    coordinator.library.controllers[entry.entry_id] = coordinator
+
+    def remove():
+        coordinator.library.controllers.pop(entry.entry_id, None)
+        coordinator.notify_parent()
+
+    entry.async_on_unload(remove)
+    if coordinator.parent:
+        await hass.config_entries.async_forward_entry_setups(entry, [Platform.BINARY_SENSOR])
+        entry.async_on_unload(coordinator.async_add_listener(coordinator.notify_parent))
+        coordinator.notify_parent()
+        return True
     # Set up the shared light before its companion controls.
     await hass.config_entries.async_forward_entry_setups(entry, [Platform.LIGHT])
     await hass.config_entries.async_forward_entry_setups(entry, CONTROLS)
+    entry.async_on_unload(async_track_time_interval(hass, coordinator.discover, timedelta(minutes=10)))
+    entry.async_create_background_task(hass, coordinator.discover(), "Read Trimlight patterns")
     return True
 
 
 async def async_unload_entry(hass, entry):
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    platforms = [Platform.BINARY_SENSOR] if entry.runtime_data.parent else PLATFORMS
+    return await hass.config_entries.async_unload_platforms(entry, platforms)

@@ -40,6 +40,8 @@ class SelectLight(CoordinatorEntity, LightEntity):
                                   "model": "Select Plus"}
         self._library = self.coordinator.library
         self._slots = {}
+        self._records = {}
+        self._played_record = None
         self._named = None
         self._refresh_effects()
         self._segments = None
@@ -53,6 +55,7 @@ class SelectLight(CoordinatorEntity, LightEntity):
         self._pending = {}
         self._batch = None
         self._edit_lock = asyncio.Lock()
+        self._command_lock = asyncio.Lock()
 
     @property
     def animation(self):
@@ -101,9 +104,17 @@ class SelectLight(CoordinatorEntity, LightEntity):
         effect = light_args.get(ATTR_EFFECT)
         rgb = light_args.get(ATTR_RGB_COLOR)
         level = light_args.get(ATTR_BRIGHTNESS, self._level)
-        if effect in EFFECTS or effect in self._slots:
-            slot = EFFECTS.index(effect) + 1 if effect in EFFECTS else self._slots[effect]
-            await self.async_play_saved(slot)
+        if effect in EFFECTS:
+            await self.async_play_saved(EFFECTS.index(effect) + 1)
+            return
+        if effect and effect.startswith("Slot "):
+            number, _, name = effect[5:].partition(": ")
+            if number.isdecimal() and 1 <= int(number) <= 255:
+                await self.async_play_saved(int(number), expected_name=name)
+                return
+            raise HomeAssistantError(f"Unknown controller effect {effect}")
+        if effect and effect not in (CUSTOM, MANUAL_EFFECT, "off") and not effect.startswith("HA: "):
+            await self.async_play_named(effect)
             return
         if not fields and not effect and rgb is None and self._slot is not None:
             if ATTR_BRIGHTNESS in light_args:
@@ -113,13 +124,14 @@ class SelectLight(CoordinatorEntity, LightEntity):
         if not fields and (effect == MANUAL_EFFECT or (
             not light_args and self._segments is None
         )):
-            await self._send(MANUAL)
+            errors = await self._send(MANUAL)
             self._mode = "manual"
             self._slot = self._named = None
             self._attr_effect = MANUAL_EFFECT
             self._attr_color_mode = ColorMode.ONOFF
             self._attr_brightness = self._attr_rgb_color = None
             self.async_write_ha_state()
+            self._check_children(errors)
             return
 
         segments = self._segments or [(255, 255, 255, 1)]
@@ -141,6 +153,19 @@ class SelectLight(CoordinatorEntity, LightEntity):
         if selected != (segments, animation, speed):
             named = None
         await self.async_show_pattern(*selected, level, named=named)
+
+    def set_records(self, records):
+        self._records = records
+        self._slots = {f"Slot {n}: {item.name}": n for n, item in sorted(records.items())}
+        self._refresh_effects()
+        self.async_write_ha_state()
+
+    def _remember(self):
+        snapshot = self.extra_state_attributes
+        snapshot.pop("mirrors", None)
+        snapshot["effect"] = self._attr_effect
+        snapshot["brightness"] = self._attr_brightness
+        self.coordinator.remember(snapshot)
 
     def _refresh_effects(self):
         self._attr_effect_list = [CUSTOM, MANUAL_EFFECT] + EFFECTS + list(self._slots) + [
@@ -170,24 +195,63 @@ class SelectLight(CoordinatorEntity, LightEntity):
     @property
     def extra_state_attributes(self):
         attrs = {"trimlight_select_plus": True, "last_command": self._mode, "controller_mode": self.coordinator.data.mode}
+        children = self.coordinator.followers()
+        if children:
+            attrs["mirrors"] = [
+                {"name": title, "mode": child.data.mode if child and child.last_update_success else "offline"}
+                for title, child in children
+            ]
         if self._mode == "preview":
             attrs.update(segments=self._segments, color_pattern=self.colors, animation=self._animation, speed=self._speed)
         elif self._mode == "saved":
             attrs["slot"] = self._slot
+            if self._played_record:
+                details = self._played_record.details()
+                attrs["pattern_name"] = details["name"]
+                if "segments" in details:
+                    attrs.update(segments=details["segments"], speed=details["speed"],
+                                 pattern_brightness=details["brightness"])
+                    try:
+                        attrs["animation"] = Animation(details["animation_id"]).name
+                    except ValueError:
+                        pass
+        elif self.is_on and self.coordinator.last_pattern:
+            attrs["last_pattern"] = self.coordinator.last_pattern
         return attrs
 
     async def _send(self, *frames):
-        try:
-            info = await self.coordinator.client.apply_mode(*frames)
-        except (OSError, EOFError, ValueError) as exc:
-            self.coordinator.async_set_update_error(exc)
-            raise HomeAssistantError(f"Trimlight command failed: {exc}") from exc
-        self.coordinator.async_set_updated_data(info)
+        async with self._command_lock:
+            return await self._dispatch(frames)
+
+    @staticmethod
+    def _check_children(errors):
+        if errors:
+            raise HomeAssistantError("Trimlight command failed: " + ", ".join(errors))
+
+    async def _dispatch(self, frames, mirror=None):
         expected = "timer" if frames[0] == TIMER else "manual"
-        if info.mode != expected:
-            raise HomeAssistantError(
-                f"{info.name} reported {info.mode or 'unknown'} after requesting {expected} mode"
-            )
+
+        async def apply(title, controller, commands):
+            if controller is None:
+                return f"{title} is unavailable"
+            try:
+                info = await controller.client.apply_mode(*commands)
+            except (OSError, EOFError, ValueError) as exc:
+                controller.async_set_update_error(exc)
+                return f"{title}: {exc or type(exc).__name__}"
+            controller.async_set_updated_data(info)
+            if info.mode != expected:
+                return f"{info.name} reported {info.mode or 'unknown'} after requesting {expected} mode"
+            return None
+
+        results = await asyncio.gather(
+            apply(self.coordinator.data.name, self.coordinator, frames),
+            *(apply(title, child, mirror or frames) for title, child in self.coordinator.followers()),
+        )
+        errors = [message for message in results if message]
+        if results[0]:
+            raise HomeAssistantError("Trimlight command failed: " + ", ".join(errors))
+        return errors
 
     async def async_save_and_play(self, name, colors, animation, speed, brightness):
         """Store the complete pattern before playback so scenes can recall it."""
@@ -207,7 +271,7 @@ class SelectLight(CoordinatorEntity, LightEntity):
 
     async def async_show_pattern(self, segments, animation, speed, brightness, *, named=None):
         command = preview(segments, Animation[animation].value, speed, brightness)
-        await self._send(MANUAL, command)
+        errors = await self._send(MANUAL, command)
         self._segments, self._animation, self._speed = segments, animation, speed
         self._level = self._attr_brightness = brightness
         self._slot = None
@@ -218,28 +282,70 @@ class SelectLight(CoordinatorEntity, LightEntity):
         self._attr_color_mode = ColorMode.RGB if solid else ColorMode.BRIGHTNESS
         self._attr_rgb_color = tuple(segments[0][:3]) if solid else None
         self._mode = "preview"
+        self._remember()
         self.coordinator.async_update_listeners()
+        self._check_children(errors)
 
-    async def async_play_saved(self, slot):
-        await self._send(MANUAL, saved(slot))
+    async def async_play_named(self, name):
+        """Resolve newly created app patterns without waiting for discovery."""
+        try:
+            records = await self.coordinator.scan()
+        except (OSError, EOFError, ValueError) as exc:
+            raise HomeAssistantError(f"Cannot read primary patterns: {exc}") from exc
+        matches = [n for n, item in records.items() if item.name.casefold() == name.strip().casefold()]
+        if not matches:
+            raise HomeAssistantError(f"No primary pattern named {name}")
+        if len(matches) > 1:
+            raise HomeAssistantError(f"Multiple patterns named {name}. Use play_saved with slot {matches}")
+        await self.async_play_saved(matches[0], expected_name=name)
+
+    async def async_play_saved(self, slot, expected_name=None):
+        async with self._command_lock:
+            mirror = item = None
+            if slot <= 30:
+                try:
+                    records = await self.coordinator.client.read_slots([slot], expected=self.coordinator.data)
+                except (OSError, EOFError, ValueError) as exc:
+                    raise HomeAssistantError(f"Cannot read primary slot {slot}: {exc}") from exc
+                item = records.get(slot)
+                if not item or (expected_name and item.name.casefold() != expected_name.strip().casefold()):
+                    raise HomeAssistantError(f"Primary slot {slot} is empty or renamed. Refresh patterns.")
+                self.set_records({**self._records, slot: item})
+                if self.coordinator.followers():
+                    details = item.details()
+                    if "segments" not in details:
+                        raise HomeAssistantError(f"Cannot mirror legacy pattern in slot {slot}")
+                    mirror = (MANUAL, preview(details["segments"], details["animation_id"],
+                                              details["speed"], details["brightness"]))
+            elif self.coordinator.followers():
+                raise HomeAssistantError("Mirroring requires a primary slot from 1 to 30")
+            errors = await self._dispatch((MANUAL, saved(slot)), mirror)
+
         self._named = None
         self._slot = slot
-        self._attr_effect = EFFECTS[slot - 1] if slot <= len(EFFECTS) else f"Slot {slot}"
+        self._played_record = item
+        if item:
+            self._attr_effect = f"Slot {slot}: {item.name}"
+        else:
+            self._attr_effect = EFFECTS[slot - 1] if slot <= len(EFFECTS) else f"Slot {slot}"
         if self._attr_effect not in self._attr_effect_list:
             self._slots[self._attr_effect] = slot
             self._refresh_effects()
         self._attr_brightness = self._attr_rgb_color = None
         self._attr_color_mode = ColorMode.ONOFF
         self._mode = "saved"
+        self._remember()
         self.async_write_ha_state()
+        self._check_children(errors)
 
     async def async_resume_timer(self):
-        await self._send(TIMER)
+        errors = await self._send(TIMER)
         self._attr_effect = MANUAL_EFFECT
         self._attr_color_mode = ColorMode.ONOFF
         self._attr_brightness = self._attr_rgb_color = None
         self._mode = "timer"
         self.async_write_ha_state()
+        self._check_children(errors)
 
     async def async_turn_on(self, **kwargs):
         await self.async_edit(power=kwargs.get(ATTR_BRIGHTNESS) != 0, light_args=kwargs)
