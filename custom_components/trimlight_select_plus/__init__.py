@@ -1,10 +1,13 @@
 """Home Assistant integration for legacy Trimlight controllers."""
 import logging
+from pathlib import Path
 from datetime import timedelta
 
 from TrimPy import Animation
 import voluptuous as vol
 
+from homeassistant.components import frontend
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import Platform
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
@@ -16,13 +19,19 @@ from .protocol import Controller
 from .patterns import Library
 
 DOMAIN = "trimlight_select_plus"
-PLATFORMS = [Platform.LIGHT, Platform.BINARY_SENSOR]
+CONTROLS = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.NUMBER, Platform.TEXT]
+PLATFORMS = [Platform.LIGHT, *CONTROLS]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 BYTE = vol.All(vol.Coerce(int), vol.Range(min=0, max=255))
 SEGMENT = vol.ExactSequence([BYTE, BYTE, BYTE, vol.All(vol.Coerce(int), vol.Range(min=1, max=30))])
 
 
 async def async_setup(hass, config):
+    url = "/trimlight_select_plus/trimlight-status.js"
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(url, str(Path(__file__).with_name("trimlight-status.js")), False)
+    ])
+    frontend.add_extra_js_url(hass, url)
     library = Library(Store(hass, 1, DOMAIN + ".patterns"))
     await library.load()
     hass.data[DOMAIN] = library
@@ -85,7 +94,9 @@ class Coordinator(DataUpdateCoordinator):
 async def async_setup_entry(hass, entry):
     entry.runtime_data = coordinator = Coordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Set up the shared light before its companion controls.
+    await hass.config_entries.async_forward_entry_setups(entry, [Platform.LIGHT])
+    await hass.config_entries.async_forward_entry_setups(entry, CONTROLS)
     return True
 
 

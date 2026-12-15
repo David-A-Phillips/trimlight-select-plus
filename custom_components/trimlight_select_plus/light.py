@@ -1,4 +1,6 @@
 """Assumed-state light. Keep previews in memory so dimming preserves the design."""
+import asyncio
+
 from TrimPy import Animation
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS, ATTR_EFFECT, ATTR_RGB_COLOR, ColorMode, LightEntity, LightEntityFeature,
@@ -7,16 +9,19 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import DOMAIN
-from .patterns import parse_colors
+from .patterns import format_colors, parse_colors
 from .protocol import MANUAL, TIMER, preview, saved
 
 PARALLEL_UPDATES = 0
+CUSTOM = "Custom pattern"
+MANUAL_EFFECT = "Manual"
 EFFECTS = ["New Year", "Valentine's Day", "St Patrick's Day", "Mother's Day",
            "Independence Day", "Default", "Halloween", "Thanksgiving", "Christmas"]
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([SelectLight(entry)])
+    entry.runtime_data.light = SelectLight(entry)
+    async_add_entities([entry.runtime_data.light])
 
 
 class SelectLight(CoordinatorEntity, LightEntity):
@@ -43,9 +48,102 @@ class SelectLight(CoordinatorEntity, LightEntity):
         self._level = 255
         self._slot = None
         self._mode = None
+        self._attr_effect = MANUAL_EFFECT
+        self._attr_color_mode = ColorMode.ONOFF
+        self._pending = {}
+        self._batch = None
+        self._edit_lock = asyncio.Lock()
+
+    @property
+    def animation(self):
+        return self._animation
+
+    @property
+    def speed(self):
+        return self._speed
+
+    @property
+    def colors(self):
+        return format_colors(self._segments or [(255, 255, 255, 1)])
+
+    async def async_edit(self, **fields):
+        """Coalesce parallel scene writes and serialize later edits per light."""
+        if "colors" in fields:
+            try:
+                fields["segments"] = parse_colors(fields.pop("colors"))
+            except ValueError as exc:
+                raise HomeAssistantError(str(exc)) from exc
+        self._pending.update(fields)
+        if self._batch is None:
+            self._batch = asyncio.create_task(self._flush())
+        await asyncio.shield(self._batch)
+
+    async def _flush(self):
+        await asyncio.sleep(0.12)
+        fields, self._pending, self._batch = self._pending, {}, None
+        async with self._edit_lock:
+            await self._apply(fields)
+
+    async def _apply(self, fields):
+        power = fields.pop("power", None)
+        light_args = fields.pop("light_args", {})
+        if power is False:
+            await self.async_resume_timer()
+        if power is False or (power is None and not self.is_on):
+            # Editing a scene while dark should not wake the controller.
+            if fields:
+                self._segments = fields.get("segments", self._segments or [(255, 255, 255, 1)])
+                self._animation = fields.get("animation", self._animation)
+                self._speed = fields.get("speed", self._speed)
+                self._named = self._slot = None
+                self.coordinator.async_update_listeners()
+            return
+        effect = light_args.get(ATTR_EFFECT)
+        rgb = light_args.get(ATTR_RGB_COLOR)
+        level = light_args.get(ATTR_BRIGHTNESS, self._level)
+        if effect in EFFECTS or effect in self._slots:
+            slot = EFFECTS.index(effect) + 1 if effect in EFFECTS else self._slots[effect]
+            await self.async_play_saved(slot)
+            return
+        if not fields and not effect and rgb is None and self._slot is not None:
+            if ATTR_BRIGHTNESS in light_args:
+                raise HomeAssistantError("Choose a custom pattern to dim a controller preset.")
+            await self.async_play_saved(self._slot)
+            return
+        if not fields and (effect == MANUAL_EFFECT or (
+            not light_args and self._segments is None
+        )):
+            await self._send(MANUAL)
+            self._mode = "manual"
+            self._slot = self._named = None
+            self._attr_effect = MANUAL_EFFECT
+            self._attr_color_mode = ColorMode.ONOFF
+            self._attr_brightness = self._attr_rgb_color = None
+            self.async_write_ha_state()
+            return
+
+        segments = self._segments or [(255, 255, 255, 1)]
+        animation, speed = self._animation, self._speed
+        named = self._named if not fields and not effect else None
+        if effect and effect.startswith("HA: "):
+            item = self._library.items.get(effect[4:])
+            if not item:
+                raise HomeAssistantError(f"Unknown pattern {effect}")
+            segments = parse_colors(item["colors"])
+            animation, speed = item["animation"], item["speed"]
+            level = light_args.get(ATTR_BRIGHTNESS, item["brightness"])
+            named = effect
+        elif rgb is not None:
+            segments, animation, named = [[*rgb, 1]], "STATIC", None
+        # Explicit scene controls take precedence over the base preset.
+        selected = (fields.get("segments", segments), fields.get("animation", animation),
+                    fields.get("speed", speed))
+        if selected != (segments, animation, speed):
+            named = None
+        await self.async_show_pattern(*selected, level, named=named)
 
     def _refresh_effects(self):
-        self._attr_effect_list = EFFECTS + list(self._slots) + [
+        self._attr_effect_list = [CUSTOM, MANUAL_EFFECT] + EFFECTS + list(self._slots) + [
             f"HA: {name}" for name in sorted(self._library.items)
         ]
 
@@ -55,7 +153,9 @@ class SelectLight(CoordinatorEntity, LightEntity):
         def changed():
             self._refresh_effects()
             if self._named and self._named not in self._attr_effect_list:
-                self._named = self._attr_effect = None
+                self._named = None
+                if self._mode == "preview":
+                    self._attr_effect = CUSTOM
             self.async_write_ha_state()
 
         self._library.listeners.add(changed)
@@ -69,9 +169,9 @@ class SelectLight(CoordinatorEntity, LightEntity):
 
     @property
     def extra_state_attributes(self):
-        attrs = {"last_command": self._mode, "controller_mode": self.coordinator.data.mode}
+        attrs = {"trimlight_select_plus": True, "last_command": self._mode, "controller_mode": self.coordinator.data.mode}
         if self._mode == "preview":
-            attrs.update(segments=self._segments, animation=self._animation, speed=self._speed)
+            attrs.update(segments=self._segments, color_pattern=self.colors, animation=self._animation, speed=self._speed)
         elif self._mode == "saved":
             attrs["slot"] = self._slot
         return attrs
@@ -111,10 +211,14 @@ class SelectLight(CoordinatorEntity, LightEntity):
         self._segments, self._animation, self._speed = segments, animation, speed
         self._level = self._attr_brightness = brightness
         self._slot = None
-        self._named = self._attr_effect = named
-        self._attr_rgb_color = tuple(segments[0][:3]) if len(segments) == 1 else None
+        self._named = named
+        # Scene reproduction requires an RGB value whenever color_mode is RGB.
+        solid = not named and animation == "STATIC" and len(segments) == 1 and segments[0][3] == 1
+        self._attr_effect = "off" if solid else named or CUSTOM
+        self._attr_color_mode = ColorMode.RGB if solid else ColorMode.BRIGHTNESS
+        self._attr_rgb_color = tuple(segments[0][:3]) if solid else None
         self._mode = "preview"
-        self.async_write_ha_state()
+        self.coordinator.async_update_listeners()
 
     async def async_play_saved(self, slot):
         await self._send(MANUAL, saved(slot))
@@ -125,47 +229,21 @@ class SelectLight(CoordinatorEntity, LightEntity):
             self._slots[self._attr_effect] = slot
             self._refresh_effects()
         self._attr_brightness = self._attr_rgb_color = None
+        self._attr_color_mode = ColorMode.ONOFF
         self._mode = "saved"
         self.async_write_ha_state()
 
     async def async_resume_timer(self):
         await self._send(TIMER)
-        self._attr_effect = None
+        self._attr_effect = MANUAL_EFFECT
+        self._attr_color_mode = ColorMode.ONOFF
         self._attr_brightness = self._attr_rgb_color = None
         self._mode = "timer"
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs):
-        effect = kwargs.get(ATTR_EFFECT)
-        level = kwargs.get(ATTR_BRIGHTNESS, self._level)
-        if level == 0:
-            await self.async_turn_off()
-            return
-        if effect and effect.startswith("HA: "):
-            item = self._library.items.get(effect[4:])
-            if item is None:
-                raise HomeAssistantError(f"Unknown pattern {effect}")
-            await self.async_show_pattern(
-                parse_colors(item["colors"]), item["animation"], item["speed"],
-                kwargs.get(ATTR_BRIGHTNESS, item["brightness"]), named=effect,
-            )
-        elif effect in self._attr_effect_list:
-            slot = EFFECTS.index(effect) + 1 if effect in EFFECTS else self._slots[effect]
-            await self.async_play_saved(slot)
-        elif ATTR_RGB_COLOR in kwargs:
-            await self.async_show_pattern([(*kwargs[ATTR_RGB_COLOR], 1)], "STATIC", 100, level)
-        elif self._slot is not None:
-            if ATTR_BRIGHTNESS in kwargs:
-                raise HomeAssistantError("Saved patterns use their stored brightness. Choose an RGB color or custom pattern to dim.")
-            await self.async_play_saved(self._slot)
-        elif self._segments is None and ATTR_BRIGHTNESS not in kwargs:
-            await self._send(MANUAL)
-            self._mode = "manual"
-            self.async_write_ha_state()
-        else:
-            segments = self._segments or [(255, 255, 255, 1)]
-            await self.async_show_pattern(segments, self._animation, self._speed, level, named=self._named)
+        await self.async_edit(power=kwargs.get(ATTR_BRIGHTNESS) != 0, light_args=kwargs)
 
     async def async_turn_off(self, **kwargs):
         # Timer is the app's way to exit Manual. Its physical output is unknown.
-        await self.async_resume_timer()
+        await self.async_edit(power=False)

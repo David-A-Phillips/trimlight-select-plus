@@ -33,7 +33,29 @@ Download `trimlight-select-plus.zip` from [Releases](https://github.com/David-A-
 
 Home Assistant downloads TrimPy during installation. Normal lighting commands stay on your LAN. Keep the controller on your local network.
 
-## Make your first scene
+## Capture the device in a scene
+
+Each controller has a **Light** (power, brightness, effects and solid RGB), an **Animation** dropdown, a **Speed** slider, a **Color pattern** text field and a read-only **Connection** sensor.
+
+1. Open **Settings → Devices & services → Trimlight Select Plus** and open your controller. Enter a pattern such as `red,2,warmwhite,1,green,2`. Choose `STATIC` for fixed lights or `CHASE_FORWARD` for a chase. Set speed from 0 to 255.
+2. Turn on the light and set brightness. Edits while on play immediately. Edits while off stage the next pattern in memory. Use the pattern controls before dimming if a fixed controller preset is active.
+3. In **Settings → Automations & scenes → Scenes**, create a scene. Add the device, or explicitly add its Light, Animation, Speed and Color pattern entities. Check the values in the live scene editor and save. Leave out the read-only sensor. Repeat for each controller.
+4. Assign `scene.turn_on` to your dashboard button and select the saved scene. Test recall after changing the colors. A light-only snapshot of an unnamed multicolor pattern lacks its CSV, animation and speed. Include all four entities or use the named effect workflow below.
+
+The separate controls represent the last editable design. A controller memory slot has its own settings. Unstored edits reset on integration reload. Scenes and named effects persist.
+
+## Add the status card
+
+After installing or updating, restart Home Assistant and reload the dashboard in your browser. Choose **Edit dashboard → Add card**, search **Trimlight Status**, and save. The included read-only card automatically finds Select Plus lights. No separate frontend download is required. To limit it to one device, use a manual card with the following optional configuration.
+
+```yaml
+type: custom:trimlight-status
+entity: light.back_patio
+```
+
+The card shows Off · Timer, On, Unknown or Offline. On displays the last Home Assistant pattern, a sample of the colors, animation, speed and brightness when known. The controller confirms Manual or Timer mode only. App changes within Manual mode can leave the last design stale. After a restart an active controller can show Pattern unknown. Timer can still run a schedule stored in the app.
+
+## Save a named effect instead
 
 In **Settings → Tools → Actions**, choose **Trimlight Select Plus → Save and play pattern**. Select the light or lights, then enter a name, color pairs, animation, speed and brightness. The action stores the design in Home Assistant and plays it immediately. For example, run this in YAML mode after substituting your entity ID.
 

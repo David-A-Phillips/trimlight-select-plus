@@ -1,4 +1,5 @@
 """Exercise the entity methods without importing Home Assistant."""
+import asyncio
 from enum import Enum
 import importlib.util
 from pathlib import Path
@@ -31,7 +32,7 @@ def load_light():
         "TrimPy": SimpleNamespace(Animation=Enum("Animation", {"STATIC": 0, "CHASE_FORWARD": 1})),
         "homeassistant.components.light": SimpleNamespace(
             LightEntity=object, ATTR_BRIGHTNESS="brightness", ATTR_EFFECT="effect",
-            ATTR_RGB_COLOR="rgb_color", ColorMode=SimpleNamespace(RGB="rgb"),
+            ATTR_RGB_COLOR="rgb_color", ColorMode=SimpleNamespace(RGB="rgb", BRIGHTNESS="brightness", ONOFF="onoff"),
             LightEntityFeature=SimpleNamespace(EFFECT=4)),
         "homeassistant.helpers.update_coordinator": SimpleNamespace(CoordinatorEntity=Entity),
         "homeassistant.exceptions": SimpleNamespace(HomeAssistantError=RuntimeError),
@@ -62,7 +63,7 @@ class LightTests(unittest.IsolatedAsyncioTestCase):
         await self.light.async_turn_off()
         self.exchange.assert_awaited_once_with(protocol.TIMER)
         self.assertFalse(self.light.is_on)
-        self.assertEqual(self.light.extra_state_attributes, {"last_command": "timer", "controller_mode": "timer"})
+        self.assertEqual(self.light.extra_state_attributes, {"trimlight_select_plus": True, "last_command": "timer", "controller_mode": "timer"})
 
     async def test_zero_brightness_releases_manual(self):
         await self.light.async_turn_on(brightness=0)
@@ -165,3 +166,76 @@ class LightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(library.items, patterns.DEFAULTS)
         store.async_save.assert_not_awaited()
         self.exchange.assert_not_awaited()
+
+    async def test_full_scene_merged_in_one_command(self):
+        await asyncio.gather(
+            self.light.async_edit(animation="CHASE_FORWARD"),
+            self.light.async_turn_on(effect="Custom pattern", brightness=135),
+            self.light.async_edit(speed=72),
+            self.light.async_edit(colors="red,2,off,1"),
+        )
+        self.exchange.assert_awaited_once_with(protocol.MANUAL, protocol.preview(
+            [[255, 0, 0, 2], [0, 0, 0, 1]], 1, 72, 135))
+        self.assertEqual(self.light._attr_color_mode, "brightness")
+        self.assertEqual(self.light.colors, "red,2,off,1")
+        self.assertEqual(self.light.extra_state_attributes["animation"], "CHASE_FORWARD")
+
+    async def test_edit_while_off_and_later_activate(self):
+        self.coordinator.data = protocol.Identity("House", 600, "timer")
+        await self.light.async_edit(colors="blue,2", animation="CHASE_FORWARD", speed=0)
+        self.exchange.assert_not_awaited()
+        await self.light.async_turn_on()
+        self.exchange.assert_awaited_once_with(protocol.MANUAL, protocol.preview([[0, 0, 255, 2]], 1, 0, 255))
+
+    async def test_off_scene_does_not_relight(self):
+        await self.light.async_turn_on()
+        self.exchange.reset_mock()
+        await asyncio.gather(self.light.async_edit(speed=44), self.light.async_turn_off())
+        self.exchange.assert_awaited_once_with(protocol.TIMER)
+        self.assertFalse(self.light.is_on)
+
+    async def test_solid_rgb_snapshot(self):
+        await self.light.async_turn_on(rgb_color=(1, 2, 3))
+        self.assertEqual(self.light._attr_color_mode, "rgb")
+        self.assertEqual(self.light._attr_rgb_color, (1, 2, 3))
+        self.assertEqual(self.light.colors, "#010203,1")
+
+    async def test_invalid_controls_do_not_write(self):
+        with self.assertRaises(RuntimeError):
+            await self.light.async_edit(colors="red,70")
+        self.exchange.assert_not_awaited()
+
+    async def test_native_device_controls(self):
+        # Import the actual platform classes against the small entity fixtures.
+        self.coordinator.light = self.light
+        self.light.device_info = self.light._attr_device_info
+        entry = SimpleNamespace(runtime_data=self.coordinator, unique_id="house")
+        modules = {
+            "fixture": SimpleNamespace(),
+            "homeassistant.helpers.update_coordinator": SimpleNamespace(CoordinatorEntity=Entity),
+            "homeassistant.components.select": SimpleNamespace(SelectEntity=object),
+            "homeassistant.components.number": SimpleNamespace(
+                NumberEntity=object, NumberMode=SimpleNamespace(SLIDER="slider")),
+            "homeassistant.components.text": SimpleNamespace(TextEntity=object),
+            "TrimPy": SimpleNamespace(Animation=Enum("Animation", {"STATIC": 0, "CHASE_FORWARD": 1})),
+        }
+        controls = []
+        with patch.dict(sys.modules, modules):
+            for name in ("control", "select", "number", "text"):
+                path = Path(protocol.__file__).with_name(name + ".py")
+                spec = importlib.util.spec_from_file_location(f"fixture.{name}", path)
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = module
+                spec.loader.exec_module(module)
+                if name != "control":
+                    await module.async_setup_entry(None, entry, controls.extend)
+        animation, speed, colors = controls
+        self.assertTrue(all(entity._attr_device_info == self.light.device_info for entity in controls))
+        await asyncio.gather(colors.async_set_value("red,2,green,3"),
+                             animation.async_select_option("CHASE_FORWARD"),
+                             speed.async_set_native_value(83.0),
+                             self.light.async_turn_on(brightness=110))
+        self.assertEqual((colors.native_value, animation.current_option, speed.native_value),
+                         ("red,2,green,3", "CHASE_FORWARD", 83))
+        self.exchange.assert_awaited_once_with(protocol.MANUAL, protocol.preview(
+            [[255, 0, 0, 2], [0, 255, 0, 3]], 1, 83, 110))

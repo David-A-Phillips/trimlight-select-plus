@@ -69,3 +69,13 @@ class Library:
             self.items = items
             for listener in tuple(self.listeners):
                 listener()
+
+
+def format_colors(segments):
+    """Canonical CSV for snapshots, including colors entered through the light."""
+    names = {value: key for key, value in COLORS.items()}
+    return ",".join(
+        f"{names.get(code, '#' + code)},{count}"
+        for red, green, blue, count in segments
+        for code in [bytes([red, green, blue]).hex()]
+    )

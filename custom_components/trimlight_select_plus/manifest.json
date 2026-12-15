@@ -3,10 +3,11 @@
   "name": "Trimlight Select Plus",
   "codeowners": ["@David-A-Phillips"],
   "config_flow": true,
+  "dependencies": ["frontend", "http"],
   "documentation": "https://github.com/David-A-Phillips/trimlight-select-plus",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/David-A-Phillips/trimlight-select-plus/issues",
   "requirements": ["TrimPy==1.1.0"],
-  "version": "0.3.0"
+  "version": "0.4.0"
 }
